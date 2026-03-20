@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>蛋樂寶蝦皮訂單整理工具</title>
+    <!-- 引入外部函式庫 -->
+    <script src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        [v-cloak] { display: none; }
+        .table-container { height: calc(100vh - 160px); }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800">
+
+<div id="app" v-cloak class="flex flex-col h-screen">
+    <!-- Header -->
+    <header class="bg-indigo-700 text-white p-4 shadow-md flex justify-between items-center">
+        <h1 class="text-xl font-bold flex items-center gap-2">
+            <span>蛋樂寶_蝦皮訂單工具</span>
+        </h1>
+        <div class="flex gap-2">
+            <button @click="exportFile('xlsx')" class="bg-green-600 hover:bg-green-700 px-4 py-1 rounded text-sm transition">匯出 Excel</button>
+            <button @click="exportFile('csv')" class="bg-slate-600 hover:bg-slate-700 px-4 py-1 rounded text-sm transition">匯出 CSV</button>
+        </div>
+    </header>
+
+    <main class="flex flex-1 overflow-hidden">
+        <!-- 左側側邊欄 (篩選器) -->
+        <aside class="w-80 bg-white border-r p-4 flex flex-col gap-4 overflow-y-auto">
+            
+            <!-- 檔案讀取 -->
+            <div class="border-2 border-dashed border-indigo-200 rounded-lg p-4 text-center hover:border-indigo-400 transition">
+                <input type="file" id="fileInput" @change="handleFileUpload" accept=".xlsx, .xlsm, .xls" class="hidden">
+                <label for="fileInput" class="cursor-pointer">
+                    <div class="text-indigo-600 font-medium">📂 匯入 Excel</div>
+                    <div class="text-xs text-slate-400 mt-1">支援 .xlsx / .xlsm</div>
+                </label>
+            </div>
+
+            <!-- 搜尋 -->
+            <div>
+                <label class="block text-sm font-bold mb-1">🔎 文字搜尋</label>
+                <input v-model="filter.search" type="text" placeholder="搜尋商品名稱..." class="w-full border rounded px-3 py-2 focus:ring-2 focus:ring-indigo-500 outline-none">
+            </div>
+
+            <!-- 品牌篩選 -->
+            <div class="flex-1 flex flex-col min-h-0">
+                <label class="block text-sm font-bold mb-1">品牌篩選 (多選)</label>
+                <div class="flex-1 border rounded overflow-y-auto p-1 bg-slate-50">
+                    <div v-for="brand in brands" :key="brand" 
+                         @click="toggleBrand(brand)"
+                         :class="['cursor-pointer px-2 py-1 rounded text-sm mb-1 transition', 
+                                  filter.selectedBrands.includes(brand) ? 'bg-indigo-600 text-white' : 'hover:bg-slate-200 text-slate-700']">
+                        {{ brand }}
+                    </div>
+                </div>
+            </div>
+
+            <!-- 只顯示已勾選 -->
+            <div class="flex items-center gap-2 p-2 bg-indigo-50 rounded border border-indigo-100">
+                <input type="checkbox" v-model="filter.onlyChecked" id="onlyChecked" class="w-4 h-4 cursor-pointer">
+                <label for="onlyChecked" class="text-sm font-medium cursor-pointer select-none">只顯示已勾選 ({{ checkedCount }})</label>
+            </div>
+
+            <!-- 新增品牌 -->
+            <div class="mt-auto pt-4 border-t">
+                <div class="flex gap-1">
+                    <input v-model="newBrand" @keyup.enter="addBrand" type="text" placeholder="新增品牌..." class="flex-1 border rounded px-2 py-1 text-sm outline-none">
+                    <button @click="addBrand" class="bg-indigo-100 text-indigo-700 px-3 py-1 rounded text-sm hover:bg-indigo-200">新增</button>
+                </div>
+                <button @click="deleteSelectedBrands" class="w-full mt-2 text-xs text-red-500 hover:underline">刪除選中品牌</button>
+            </div>
+        </aside>
+
+        <!-- 右側內容區 (表格) -->
+        <section class="flex-1 p-4 overflow-hidden flex flex-col">
+            <div class="flex justify-between items-center mb-2">
+                <span class="text-sm text-slate-500">
+                    目前顯示: <b>{{ filteredData.length }}</b> 筆資料
+                </span>
+                <span v-if="loading" class="text-indigo-600 text-sm animate-pulse font-bold">處理中...</span>
+            </div>
+
+            <div class="table-container border rounded bg-white overflow-auto shadow-sm">
+                <table class="w-full text-left border-collapse sticky-header">
+                    <thead class="sticky top-0 bg-slate-100 shadow-sm">
+                        <tr>
+                            <th class="p-3 border-b text-sm font-bold w-16">#</th>
+                            <th class="p-3 border-b text-sm font-bold">商品名稱</th>
+                            <th class="p-3 border-b text-sm font-bold">商品選項名稱</th>
+                            <th class="p-3 border-b text-sm font-bold w-24 text-center">數量</th>
+                            <th class="p-3 border-b text-sm font-bold w-20 text-center">已選</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="(item, index) in filteredData" :key="item.key" 
+                            :class="['hover:bg-indigo-50 border-b last:border-0', isChecked(item) ? 'bg-yellow-50/50' : '']">
+                            <td class="p-3 text-sm text-slate-400">{{ index + 1 }}</td>
+                            <td class="p-3 text-sm">{{ item.name }}</td>
+                            <td class="p-3 text-sm text-slate-600">{{ item.option }}</td>
+                            <td class="p-3 text-sm font-bold text-center text-indigo-600">{{ item.qty }}</td>
+                            <td class="p-3 text-center">
+                                <input type="checkbox" 
+                                       :checked="isChecked(item)" 
+                                       @change="toggleCheck(item)"
+                                       class="w-5 h-5 cursor-pointer">
+                            </td>
+                        </tr>
+                        <tr v-if="filteredData.length === 0">
+                            <td colspan="5" class="p-10 text-center text-slate-400">沒有符合篩選條件的資料</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    <footer class="bg-slate-100 border-t px-4 py-1 text-xs text-slate-500 flex justify-between">
+        <span>狀態: {{ statusText }}</span>
+        <span>提示：點擊右側核選框可標記狀態，切換篩選不會消失。</span>
+    </footer>
+</div>
+
+<script>
+const { createApp } = Vue;
+
+createApp({
+    data() {
+        return {
+            loading: false,
+            statusText: '準備就緒',
+            rawData: [], // 原始合併後的資料 [{name, option, qty, key}]
+            brands: [],
+            newBrand: '',
+            filter: {
+                search: '',
+                selectedBrands: [],
+                onlyChecked: false
+            },
+            checkedState: {}, // key: true/false
+            // 欄位設定 
+            colConfig: {
+                nameIdx: 24,  // Y (0-indexed)
+                optionIdx: 26, // AA
+                qtyIdx: 33    // AH
+            }
+        }
+    },
+    mounted() {
+        this.loadBrands();
+    },
+    computed: {
+        filteredData() {
+            let data = [...this.rawData];
+
+            // 1. 文字搜尋
+            if (this.filter.search) {
+                const s = this.filter.search.toLowerCase();
+                data = data.filter(i => i.name.toLowerCase().includes(s));
+            }
+
+            // 2. 品牌篩選
+            if (this.filter.selectedBrands.length > 0) {
+                data = data.filter(i => {
+                    return this.filter.selectedBrands.some(brand => 
+                        i.name.toLowerCase().includes(brand.toLowerCase())
+                    );
+                });
+            }
+
+            // 3. 只顯示已勾選
+            if (this.filter.onlyChecked) {
+                data = data.filter(i => this.checkedState[i.key]);
+            }
+
+            return data;
+        },
+        checkedCount() {
+            return Object.values(this.checkedState).filter(v => v).length;
+        }
+    },
+    methods: {
+        // --- 檔案處理 ---
+        async handleFileUpload(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            this.loading = true;
+            this.statusText = `正在讀取 ${file.name}...`;
+
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                try {
+                    const data = new Uint8Array(e.target.result);
+                    const workbook = XLSX.read(data, { type: 'array' });
+                    
+                    // 嘗試尋找適合的工作表
+                    let sheetData = [];
+                    let foundSpecial = false;
+
+                    for (const name of workbook.SheetNames) {
+                        const ws = workbook.Sheets[name];
+                        const json = XLSX.utils.sheet_to_json(ws, { header: 1 });
+                        
+                        // 檢查是否為特殊模板
+                        if (json.length > 0 && json[0].length === 3 && json[0].includes("數量")) {
+                            sheetData = this.processSpecialTemplate(json);
+                            foundSpecial = true;
+                            break;
+                        }
+                    }
+
+                    if (!foundSpecial) {
+                        // 使用標準欄位 X, Z, AG
+                        const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+                        const json = XLSX.utils.sheet_to_json(firstSheet, { header: 1 });
+                        sheetData = this.processStandardTemplate(json);
+                    }
+
+                    this.rawData = this.normalizeAndCollapse(sheetData);
+                    this.statusText = `讀取完成，共 ${this.rawData.length} 個品項`;
+                } catch (err) {
+                    console.error(err);
+                    alert("讀取檔案失敗，請確保是正確的蝦皮報表。");
+                } finally {
+                    this.loading = false;
+                    event.target.value = ''; // 清空 input
+                }
+            };
+            reader.readAsArrayBuffer(file);
+        },
+
+        processSpecialTemplate(json) {
+            // 跳過標題列
+            return json.slice(1).map(row => ({
+                name: String(row[0] || ''),
+                option: String(row[1] || ''),
+                qty: parseInt(row[2]) || 0
+            }));
+        },
+
+        processStandardTemplate(json) {
+            // 根據索引擷取 Y, AA, AH
+            return json.slice(1).map(row => ({
+                name: String(row[this.colConfig.nameIdx] || ''),
+                option: String(row[this.colConfig.optionIdx] || ''),
+                qty: parseInt(row[this.colConfig.qtyIdx]) || 0
+            }));
+        },
+
+        // --- 資料正規化與合併 ---
+        normalizeText(s) {
+            if (!s) return "";
+            // 1. Unicode 正規化 (NFKC)
+            let res = String(s).normalize("NFKC");
+            // 2. 移除零寬字元
+            res = res.replace(/[\u200B-\u200D\uFEFF]/g, "");
+            // 3. 括號與標點統一
+            const trans = {
+                "（": "(", "）": ")", "［": "[", "］": "]",
+                "【": "[", "】": "]", "｛": "{", "｝": "}",
+                "「": '"', "」": '"', "『": "'", "』": "'"
+            };
+            res = res.split('').map(char => trans[char] || char).join('');
+            // 4. 合併空白並去頭尾
+            res = res.replace(/\s+/g, " ");
+            // 5. 去除括號邊緣空白 (比照 Python regex)
+            res = res.replace(/\s*([()\[\]{}'\"/\\])\s*/g, "$1");
+            return res.trim();
+        },
+
+        normalizeAndCollapse(data) {
+            const map = new Map();
+
+            data.forEach(item => {
+                const nName = this.normalizeText(item.name);
+                const nOption = this.normalizeText(item.option);
+                if (!nName && !nOption) return;
+
+                const key = `${nName}|||${nOption}`;
+                if (map.has(key)) {
+                    map.get(key).qty += item.qty;
+                } else {
+                    map.set(key, { name: nName, option: nOption, qty: item.qty, key: key });
+                }
+            });
+
+            // 轉回陣列並排序
+            return Array.from(map.values()).sort((a, b) => {
+                if (a.name !== b.name) return a.name.localeCompare(b.name, 'zh-Hant');
+                return a.option.localeCompare(b.option, 'zh-Hant');
+            });
+        },
+
+        // --- 勾選狀態 ---
+        isChecked(item) {
+            return !!this.checkedState[item.key];
+        },
+        toggleCheck(item) {
+            this.checkedState[item.key] = !this.checkedState[item.key];
+        },
+
+        // --- 品牌管理 ---
+        loadBrands() {
+            const saved = localStorage.getItem('dleb_brands');
+            if (saved) {
+                this.brands = JSON.parse(saved);
+            } else {
+                this.brands = ["T-Arts", "Standstones", "BUSHIROAD", "Kenelephant", "J.DREAM", "ToysSpirits", "SO-TA", "YELL", "Qualia", "AMUSE", "Tarlin", "IKIMON", "KORKORO", "ToysCabin", "KITAN", "BANDAI", "FURYU", "K2 STATION"];
+                this.saveBrands();
+            }
+        },
+        saveBrands() {
+            localStorage.setItem('dleb_brands', JSON.stringify(this.brands));
+        },
+        addBrand() {
+            const b = this.newBrand.trim();
+            if (b && !this.brands.includes(b)) {
+                this.brands.push(b);
+                this.saveBrands();
+                this.newBrand = '';
+            }
+        },
+        toggleBrand(brand) {
+            const idx = this.filter.selectedBrands.indexOf(brand);
+            if (idx > -1) this.filter.selectedBrands.splice(idx, 1);
+            else this.filter.selectedBrands.push(brand);
+        },
+        deleteSelectedBrands() {
+            if (this.filter.selectedBrands.length === 0) return;
+            this.brands = this.brands.filter(b => !this.filter.selectedBrands.includes(b));
+            this.filter.selectedBrands = [];
+            this.saveBrands();
+        },
+
+        // --- 匯出 ---
+        exportFile(type) {
+            if (this.filteredData.length === 0) {
+                alert("目前沒有資料可以匯出");
+                return;
+            }
+
+            // 準備資料 (排除 Key 欄位)
+            const exportData = this.filteredData.map(i => ({
+                "商品名稱": i.name,
+                "商品選項名稱": i.option,
+                "數量": i.qty
+            }));
+
+            const ws = XLSX.utils.json_to_sheet(exportData);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, "Sheet1");
+
+            const filename = `filtered_orders.${type}`;
+            if (type === 'csv') {
+                XLSX.writeFile(wb, filename, { bookType: 'csv' });
+            } else {
+                XLSX.writeFile(wb, filename);
+            }
+        }
+    }
+}).mount('#app');
+</script>
+
+</body>
+</html>
